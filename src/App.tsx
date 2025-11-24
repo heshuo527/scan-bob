@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react'
 import './App.css'
 import { Camera } from './Camera'
 import { ScanViewer } from './ScanViewer'
-import { recognizeImage, terminateWorker } from './OcrProcessor'
+import { LlmConfig } from './LlmConfig'
+import { processImageWithLlm, getLlmConfig, setLlmConfig } from './LlmProcessor'
 import * as DataManager from './DataManager'
 import type { Dataset, ScanRecord } from './types'
 
@@ -14,20 +15,35 @@ function App() {
   const [newDatasetName, setNewDatasetName] = useState('')
   const [extractionTemplate, setExtractionTemplate] = useState('')
   const [templateEditing, setTemplateEditing] = useState(false)
+  const [llmConfigured, setLlmConfigured] = useState(false)
+  const [showLlmConfig, setShowLlmConfig] = useState(false)
+  const [processingStatus, setProcessingStatus] = useState('')
 
-  // 加载数据集
+  // 加载数据集和 LLM 配置
   useEffect(() => {
     const saved = DataManager.getAllDatasets()
     setDatasets(saved)
     if (saved.length > 0) {
       setActiveDatasetId(saved[0].id)
     }
-  }, [])
 
-  // 清理资源
-  useEffect(() => {
-    return () => {
-      terminateWorker()
+    // 检查 LLM 配置
+    const config = getLlmConfig()
+    if (config) {
+      setLlmConfigured(true)
+    } else {
+      // 尝试从 localStorage 恢复配置
+      try {
+        const isConfigured = localStorage.getItem('ollama_configured') === 'true'
+        if (isConfigured) {
+          setLlmConfig({ provider: 'ollama' })
+          setLlmConfigured(true)
+        } else {
+          setShowLlmConfig(true)
+        }
+      } catch {
+        setShowLlmConfig(true)
+      }
     }
   }, [])
 
@@ -64,27 +80,41 @@ function App() {
   }
 
   // 拍照/上传图片后处理
-  const handleCapture = async (imageUrl: string, canvas: HTMLCanvasElement) => {
+  const handleCapture = async (imageUrl: string) => {
     if (!activeDataset) {
       setError('请先创建数据集')
       return
     }
 
+    if (!llmConfigured) {
+      setError('请先配置大模型 API')
+      setShowLlmConfig(true)
+      return
+    }
+
     setIsProcessing(true)
     setError('')
+    setProcessingStatus('')
 
     try {
-      console.log('开始OCR识别...')
+      console.log('开始大模型处理...')
 
-      // OCR识别
-      const result = await recognizeImage(canvas)
+      // 提取 Base64 部分
+      const base64Data = imageUrl.split(',')[1] || imageUrl
 
-      console.log('OCR识别完成:', {
-        textLength: result.text.length,
-        confidence: result.confidence,
+      // 使用大模型处理
+      const result = await processImageWithLlm(
+        base64Data,
+        extractionTemplate || undefined,
+        (status) => setProcessingStatus(status)
+      )
+
+      console.log('大模型处理完成:', {
+        textLength: result.rawText.length,
+        pairsCount: result.keyValuePairs.length,
       })
 
-      if (!result.text || result.text.length === 0) {
+      if (!result.rawText || result.rawText.length === 0) {
         throw new Error('无法识别图片中的文字，请确保：\n1. 图片清晰可见\n2. 包含文字内容\n3. 文字方向正确')
       }
 
@@ -94,7 +124,7 @@ function App() {
       await DataManager.addScanToDataset(
         activeDataset.id,
         imageUrl,
-        result.text,
+        result.rawText,
         extractionTemplate || undefined
       )
 
@@ -105,10 +135,11 @@ function App() {
       console.log('扫描成功！')
     } catch (err) {
       const error = err as Error
-      console.error('OCR处理失败:', error)
-      setError(error.message || 'OCR处理失败')
+      console.error('处理失败:', error)
+      setError(error.message || '处理失败')
     } finally {
       setIsProcessing(false)
+      setProcessingStatus('')
     }
   }
 
@@ -203,13 +234,54 @@ function App() {
     }
   }
 
+  if (showLlmConfig) {
+    return (
+      <div className="app">
+        <header className="app-header">
+          <h1>🤖 大模型配置</h1>
+          <p className="subtitle">请先配置大模型 API 以使用扫描功能</p>
+        </header>
+        <div className="container">
+          <LlmConfig
+            onConfigured={(configured) => {
+              if (configured) {
+                setLlmConfigured(true)
+                setShowLlmConfig(false)
+              }
+            }}
+          />
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="app">
       <header className="app-header">
-        <h1>📋 纸质文件扫描识别系统</h1>
+        <div className="header-top">
+          <h1>📋 纸质文件扫描识别系统</h1>
+          <div className="api-status">
+            {llmConfigured ? (
+              <span className="status-badge configured">
+                ✅ API 已配置
+              </span>
+            ) : (
+              <span className="status-badge unconfigured">
+                ⚠️ 需要配置 API
+              </span>
+            )}
+          </div>
+        </div>
         <p className="subtitle">
-          使用相机或上传图片扫描纸质文件，自动识别文字并提取为键值对数据
+          使用大模型识别纸质文件，自动提取键值对数据
         </p>
+        <button
+          className="btn btn-secondary"
+          onClick={() => setShowLlmConfig(true)}
+          title="重新配置大模型 API"
+        >
+          🔧 配置 API
+        </button>
       </header>
 
       <div className="container">
@@ -309,20 +381,27 @@ function App() {
               {/* 错误提示 */}
               {error && <div className="error-box">{error}</div>}
 
+              {/* 处理状态 */}
+              {processingStatus && (
+                <div className="status-box">
+                  <div className="spinner"></div>
+                  {processingStatus}
+                </div>
+              )}
+
               {/* 提取规则编辑 */}
               {templateEditing && (
                 <div className="template-editor">
                   <h3>编辑提取规则</h3>
                   <p className="template-help">
-                    输入正则表达式来自定义键值对的提取方式。
-                    默认规则: <code>/([^\s：:]+)[\s]*[:：][\s]*([^\n]+)/g</code>
+                    输入自然语言描述来指导大模型如何提取键值对。
                     <br />
-                    示例: <code>/(\w+):\s*(.+)/g</code> 可匹配 "名字: 张三" 的格式
+                    示例: "提取订单号、客户名称、金额和日期"
                   </p>
                   <textarea
                     value={extractionTemplate}
                     onChange={(e) => setExtractionTemplate(e.target.value)}
-                    placeholder="输入正则表达式或留空使用默认规则"
+                    placeholder="输入提取规则或留空使用默认规则"
                     className="textarea-field"
                     rows={4}
                   />

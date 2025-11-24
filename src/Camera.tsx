@@ -3,7 +3,7 @@ import './Camera.css';
 import { processUploadedFile, validateImageFormat } from './ImageConverter';
 
 interface CameraProps {
-  onCapture: (imageUrl: string, canvas: HTMLCanvasElement) => Promise<void>;
+  onCapture: (imageUrl: string) => Promise<void>;
   isProcessing?: boolean;
 }
 
@@ -92,7 +92,7 @@ export function Camera({ onCapture, isProcessing = false }: CameraProps) {
       const imageUrl = canvas.toDataURL('image/jpeg', 0.9);
 
       // 调用回调函数处理图片
-      await onCapture(imageUrl, canvas);
+      await onCapture(imageUrl);
     } catch (err) {
       const error = err as Error;
       setError(`拍照失败: ${error.message}`);
@@ -172,7 +172,7 @@ export function Camera({ onCapture, isProcessing = false }: CameraProps) {
             throw new Error('无法获取canvas上下文');
           }
           context.drawImage(img, 0, 0);
-          await onCapture(imageUrl, canvas);
+          await onCapture(imageUrl);
         } catch (err) {
           const error = err as Error;
           setError(`处理失败: ${error.message}`);
